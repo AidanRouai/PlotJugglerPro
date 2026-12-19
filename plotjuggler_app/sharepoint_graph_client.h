@@ -34,7 +34,16 @@ class SharePointGraphClient
 public:
   explicit SharePointGraphClient(QWidget* parent);
 
-  bool prepare(QString* error);
+  // Signs in if needed and resolves the site and drive. With interactive false,
+  // never starts a Microsoft device sign-in; fails instead when no usable token.
+  bool prepare(QString* error, bool interactive = true);
+  // A cached token exists, so prepare(error, false) can work without a sign-in.
+  bool hasCachedSignIn() const;
+  // The last request failed because the network or host could not be reached.
+  bool lastRequestUnreachable() const
+  {
+    return _unreachable;
+  }
   QList<SharePointDriveItem> listDateFolders(QString* error);
   QList<SharePointDriveItem> listFiles(const SharePointDriveItem& folder,
                                        const QStringList& supported_extensions,
@@ -61,8 +70,9 @@ private:
   qint64 _expires_at = 0;
   QString _site_id;
   QString _drive_id;
+  bool _unreachable = false;
 
-  bool ensureAccessToken(QString* error);
+  bool ensureAccessToken(QString* error, bool interactive);
   bool loadTokenCache();
   void saveTokenCache() const;
   bool refreshAccessToken(QString* error);

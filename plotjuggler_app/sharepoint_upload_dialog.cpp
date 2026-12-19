@@ -114,6 +114,10 @@ SharePointUploadDialog::SharePointUploadDialog(PlotDocker* docker, const QString
   main_layout->addWidget(new QLabel(tr("SharePoint folder"), this));
   _folder_list = new QListWidget(this);
   main_layout->addWidget(_folder_list, 1);
+  _folder_status = new QLabel(this);
+  _folder_status->setWordWrap(true);
+  _folder_status->setTextInteractionFlags(Qt::TextSelectableByMouse);
+  main_layout->addWidget(_folder_status);
 
   auto* buttons = new QDialogButtonBox(this);
   auto* refresh_button = buttons->addButton(tr("Refresh Folders"), QDialogButtonBox::ActionRole);
@@ -126,14 +130,14 @@ SharePointUploadDialog::SharePointUploadDialog(PlotDocker* docker, const QString
           [this] { updateState(); });
   connect(_file_name_edit, &QLineEdit::textChanged, this, [this] { updateState(); });
   connect(_folder_list, &QListWidget::currentRowChanged, this, [this] { updateState(); });
-  connect(refresh_button, &QPushButton::clicked, this, [this] { refreshFolders(); });
+  connect(refresh_button, &QPushButton::clicked, this, [this] { refreshFolders(true); });
   connect(_save_button, &QPushButton::clicked, this, [this] { saveLocally(); });
   connect(_upload_button, &QPushButton::clicked, this, [this] { upload(); });
   connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
 
   updateState();
-  // Let the dialog appear before a Microsoft sign-in prompt can show up.
-  QTimer::singleShot(0, this, [this] { refreshFolders(); });
+  // Load folders without prompting for sign-in, so saving locally works offline.
+  QTimer::singleShot(0, this, [this] { refreshFolders(false); });
 }
 
 bool SharePointUploadDialog::rowCountValid() const
@@ -167,28 +171,53 @@ void SharePointUploadDialog::updateState()
   _upload_button->setEnabled(exportable && _folder_list->currentRow() >= 0);
 }
 
-void SharePointUploadDialog::refreshFolders()
+void SharePointUploadDialog::refreshFolders(bool interactive)
 {
   _folder_list->clear();
   _folders.clear();
+  _folder_status->setToolTip({});
   updateState();
 
-  QString error;
-  if (!_client.prepare(&error))
+  if (!interactive && !_client.hasCachedSignIn())
   {
-    showError(error);
+    _folder_status->setText(tr("Not signed in to SharePoint. Click Refresh Folders to sign in, "
+                               "or use Save Locally."));
     return;
   }
-  _folders = _client.listDateFolders(&error);
+
+  _folder_status->setText(tr("Connecting to SharePoint..."));
+  QApplication::setOverrideCursor(Qt::WaitCursor);
+  QString error;
+  if (_client.prepare(&error, interactive))
+  {
+    _folders = _client.listDateFolders(&error);
+  }
+  QApplication::restoreOverrideCursor();
+
   if (_folders.isEmpty())
   {
-    if (!error.isEmpty())
+    if (_client.lastRequestUnreachable())
+    {
+      _folder_status->setText(tr("Cannot reach SharePoint (no internet connection?). "
+                                 "Save Locally still works."));
+    }
+    else if (!error.isEmpty())
+    {
+      _folder_status->setText(tr("Could not load SharePoint folders. Save Locally still works."));
+    }
+    else
+    {
+      _folder_status->setText(tr("No date folders found in SharePoint."));
+    }
+    _folder_status->setToolTip(error);
+    if (interactive && !error.isEmpty())
     {
       showError(error);
     }
     return;
   }
 
+  _folder_status->clear();
   int selected = 0;
   for (int i = 0; i < _folders.size(); i++)
   {

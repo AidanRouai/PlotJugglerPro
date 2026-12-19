@@ -102,6 +102,14 @@ bool waitWithEvents(int milliseconds, QProgressDialog* progress = nullptr,
   return true;
 }
 
+// No network or DNS: retrying with backoff only makes the user wait.
+bool isUnreachableError(QNetworkReply::NetworkError error)
+{
+  return error == QNetworkReply::HostNotFoundError ||
+         error == QNetworkReply::NetworkSessionFailedError ||
+         error == QNetworkReply::TemporaryNetworkFailureError;
+}
+
 bool isRetryableDownloadStatus(int status_code)
 {
   return QSet<int>({ 0, 301, 302, 303, 307, 308, 408, 429, 500, 502, 503, 504 })
@@ -117,7 +125,12 @@ SharePointGraphClient::SharePointGraphClient(QWidget* parent) : _parent(parent)
   loadTokenCache();
 }
 
-bool SharePointGraphClient::prepare(QString* error)
+bool SharePointGraphClient::hasCachedSignIn() const
+{
+  return !_access_token.isEmpty() || !_refresh_token.isEmpty();
+}
+
+bool SharePointGraphClient::prepare(QString* error, bool interactive)
 {
   if (!QSslSocket::supportsSsl())
   {
@@ -142,7 +155,7 @@ bool SharePointGraphClient::prepare(QString* error)
     return false;
   }
 
-  if (!ensureAccessToken(error))
+  if (!ensureAccessToken(error, interactive))
   {
     return false;
   }
@@ -408,16 +421,36 @@ SharePointDriveItem SharePointGraphClient::uploadFile(const SharePointDriveItem&
   return uploaded;
 }
 
-bool SharePointGraphClient::ensureAccessToken(QString* error)
+bool SharePointGraphClient::ensureAccessToken(QString* error, bool interactive)
 {
   const qint64 now = QDateTime::currentSecsSinceEpoch();
   if (!_access_token.isEmpty() && _expires_at > now + 120)
   {
     return true;
   }
-  if (!_refresh_token.isEmpty() && refreshAccessToken(error))
+  if (!_refresh_token.isEmpty())
   {
-    return true;
+    if (refreshAccessToken(error))
+    {
+      return true;
+    }
+    if (_unreachable)
+    {
+      // Offline: a device sign-in cannot work either, and the refresh token is still good.
+      if (error)
+      {
+        *error = QObject::tr("Cannot reach Microsoft sign-in. Check the internet connection.");
+      }
+      return false;
+    }
+  }
+  if (!interactive)
+  {
+    if (error)
+    {
+      *error = QObject::tr("Not signed in to SharePoint.");
+    }
+    return false;
   }
   return startDeviceLogin(error);
 }
@@ -461,6 +494,10 @@ bool SharePointGraphClient::refreshAccessToken(QString* error)
                                      { "refresh_token", _refresh_token },
                                      { "grant_type", "refresh_token" } });
   const HttpResult result = sendRequest(request, "POST", body);
+  if (_unreachable)
+  {
+    return false;
+  }
   if (result.status_code < 200 || result.status_code >= 300)
   {
     _access_token.clear();
@@ -638,6 +675,7 @@ SharePointGraphClient::HttpResult SharePointGraphClient::sendRequest(
   {
     result.error = reply->errorString();
   }
+  _unreachable = isUnreachableError(reply->error());
   reply->deleteLater();
   return result;
 }
@@ -661,7 +699,7 @@ SharePointGraphClient::HttpResult SharePointGraphClient::sendWithRetry(
       result = sendRequest(retry_request, method, body, progress);
     }
     if ((result.status_code >= 200 && result.status_code < 300) ||
-        !isRetryableDownloadStatus(result.status_code))
+        !isRetryableDownloadStatus(result.status_code) || _unreachable)
     {
       break;
     }
@@ -703,7 +741,7 @@ bool SharePointGraphClient::downloadWithRetry(const QNetworkRequest& request,
       result = downloadOnce(retry_request, local_path, progress);
     }
     if ((result.status_code >= 200 && result.status_code < 300) ||
-        !QSet<int>({ 0, 429, 500, 502, 503, 504 }).contains(result.status_code))
+        !QSet<int>({ 0, 429, 500, 502, 503, 504 }).contains(result.status_code) || _unreachable)
     {
       break;
     }
@@ -773,6 +811,7 @@ SharePointGraphClient::HttpResult SharePointGraphClient::downloadOnce(
   {
     result.error = reply->errorString();
   }
+  _unreachable = isUnreachableError(reply->error());
   reply->deleteLater();
 
   if (result.status_code >= 200 && result.status_code < 300 && result.error.isEmpty())

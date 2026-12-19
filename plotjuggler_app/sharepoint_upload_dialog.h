@@ -41,12 +41,15 @@ private:
   QLabel* _rows_label = nullptr;
   QLineEdit* _file_name_edit = nullptr;
   QListWidget* _folder_list = nullptr;
+  QLabel* _folder_status = nullptr;
   QPushButton* _upload_button = nullptr;
   QPushButton* _save_button = nullptr;
 
   bool rowCountValid() const;
   void updateState();
-  void refreshFolders();
+  // interactive: may start a Microsoft sign-in and shows errors in a message box.
+  // Otherwise failures (offline, not signed in) only show in the status line.
+  void refreshFolders(bool interactive);
   QString fileName() const;
   QByteArray buildWorkbook();
   void upload();
